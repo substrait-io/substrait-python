@@ -842,6 +842,25 @@ def test_window_frame(frame_kwargs, bounds_type, lower, upper):
     assert w.upper_bound.WhichOneof("kind") == upper
 
 
+@pytest.mark.parametrize(
+    "over_kwargs, upper",
+    [
+        ({"partition_by": "region", "order_by": "day"}, "current_row"),
+        ({"order_by": "day"}, "current_row"),
+        ({"partition_by": "region"}, "unbounded"),
+        ({}, "unbounded"),
+    ],
+)
+def test_window_default_frame(over_kwargs, upper):
+    # Consumers such as Isthmus reject BOUNDS_TYPE_UNSPECIFIED; default to SQL's
+    # frame (RANGE UNBOUNDED PRECEDING to CURRENT ROW with an ordering, else
+    # the whole partition).
+    w = _win_expr(sub.f.rank().over(**over_kwargs)).window_function
+    assert w.bounds_type == stalg.Expression.WindowFunction.BOUNDS_TYPE_RANGE
+    assert w.lower_bound.WhichOneof("kind") == "unbounded"
+    assert w.upper_bound.WhichOneof("kind") == upper
+
+
 def test_window_frame_offsets():
     w = _win_expr(sub.f.rank().over(order_by="day", rows=(-2, 3))).window_function
     assert w.lower_bound.preceding.offset == 2

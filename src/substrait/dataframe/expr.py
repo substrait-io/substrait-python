@@ -787,7 +787,9 @@ class Expr:
         them; ``descending``/``nulls_last`` apply to the ordering. A frame may be
         given as ``rows=(start, end)`` or ``range=(start, end)`` where each
         endpoint is an int offset (negative = preceding, ``0`` = current row,
-        positive = following) or ``None`` = unbounded.
+        positive = following) or ``None`` = unbounded. Without a frame, the SQL
+        default applies: ``range=(None, 0)`` if ``order_by`` is given, else the
+        whole partition (``range=(None, None)``).
         """
         if rows is not None and range is not None:
             raise ValueError("specify at most one of rows= or range=")
@@ -818,16 +820,23 @@ class Expr:
                         expr=bound_k.referred_expr[0].expression, direction=direction
                     )
                 )
-            frame = rows if rows is not None else range
-            if frame is not None:
-                wf.bounds_type = (
-                    stalg.Expression.WindowFunction.BOUNDS_TYPE_ROWS
-                    if rows is not None
-                    else stalg.Expression.WindowFunction.BOUNDS_TYPE_RANGE
-                )
-                lower, upper = frame
-                wf.lower_bound.CopyFrom(_window_bound(lower))
-                wf.upper_bound.CopyFrom(_window_bound(upper))
+            if rows is not None:
+                wf.bounds_type = stalg.Expression.WindowFunction.BOUNDS_TYPE_ROWS
+                lower, upper = rows
+            else:
+                # The spec requires producers to set a bounds type. Without an
+                # explicit frame, use SQL's default: RANGE BETWEEN UNBOUNDED
+                # PRECEDING AND CURRENT ROW with an ordering, else the whole
+                # partition.
+                wf.bounds_type = stalg.Expression.WindowFunction.BOUNDS_TYPE_RANGE
+                if range is not None:
+                    lower, upper = range
+                elif order_keys:
+                    lower, upper = None, 0
+                else:
+                    lower, upper = None, None
+            wf.lower_bound.CopyFrom(_window_bound(lower))
+            wf.upper_bound.CopyFrom(_window_bound(upper))
             return bound
 
         return Expr(resolve)

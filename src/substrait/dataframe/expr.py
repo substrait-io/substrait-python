@@ -792,14 +792,8 @@ class Expr:
         whole partition (``range=(None, None)``).
 
         Call ``over()`` once per window function: as in SQL, a window function
-        takes a single ``OVER`` clause. A call after one that set partitions, an
-        ordering or a frame raises ``TypeError``. For a window over another
-        window's result, use two ``select`` calls.
-
-        An empty ``over()`` does not change the plan and therefore cannot be
-        detected, so a later ``over()`` after it is not rejected at the moment.
-        As this introduces no ambiguity, whether it should be rejected is left
-        to a future discussion.
+        takes a single ``OVER`` clause, and a second call raises ``TypeError``.
+        For a window over another window's result, use two ``select`` calls.
         """
         if rows is not None and range is not None:
             raise ValueError("specify at most one of rows= or range=")
@@ -819,20 +813,13 @@ class Expr:
                 raise TypeError("over() applies only to window functions")
             wf = expr.window_function
             if (
-                wf.partitions
-                or wf.sorts
-                or wf.bounds_type
+                wf.bounds_type
                 != stalg.Expression.WindowFunction.BOUNDS_TYPE_UNSPECIFIED
-                or wf.HasField("lower_bound")
-                or wf.HasField("upper_bound")
             ):
+                # Every over() sets a bounds type, and window function builders
+                # do not, so a set bounds type means over() was already applied.
                 # Each over() is a complete OVER clause; merging two of them
-                # has no meaning a reader could rely on. An empty over() is
-                # deliberately not rejected: the function is already a window
-                # function without it, so it does not change the plan, but
-                # callers mirroring SQL's OVER () may write it for completeness.
-                # Because it writes nothing, a later over() after an empty one
-                # goes unnoticed unless over() also sets a bounds type.
+                # has no meaning a reader could rely on.
                 raise TypeError(
                     "over() was already applied to this window function; pass "
                     "partition_by, order_by and the frame in a single over() call"

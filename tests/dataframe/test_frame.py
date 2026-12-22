@@ -886,6 +886,8 @@ def test_over_on_non_window_raises():
         ({"partition_by": "region"}, {"order_by": "day"}),
         ({"order_by": "day"}, {"partition_by": "region"}),
         ({"range": (None, None)}, {"partition_by": "region"}),
+        ({}, {"order_by": "day"}),
+        ({}, {}),
     ],
 )
 def test_over_twice_raises(first, second):

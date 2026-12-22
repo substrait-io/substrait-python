@@ -877,6 +877,44 @@ def test_over_on_non_window_raises():
         _win_df().select(sub.col("region").over(partition_by="day")).to_plan()
 
 
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({"order_by": "day", "rows": (-2, 3)}, {"order_by": "day", "rows": (-7, 0)}),
+        ({"order_by": "day", "rows": (-2, 3)}, {"partition_by": "region"}),
+        ({"order_by": "day", "range": (-7, 0)}, {"order_by": "amount"}),
+        ({"partition_by": "region"}, {"order_by": "day"}),
+        ({"order_by": "day"}, {"partition_by": "region"}),
+        ({"range": (None, None)}, {"partition_by": "region"}),
+    ],
+)
+def test_over_twice_raises(first, second):
+    lv = sub.f.last_value(sub.col("amount"))
+    with pytest.raises(TypeError, match="already applied"):
+        _win_expr(lv.over(**first).over(**second))
+
+
+def test_over_twice_through_alias_raises():
+    lv = sub.f.last_value(sub.col("amount"))
+    with pytest.raises(TypeError, match="already applied"):
+        _win_expr(lv.over(order_by="day").alias("lv").over(partition_by="region"))
+
+
+def test_window_over_window_result():
+    # A window over another window's result is two selects, not two over() calls.
+    plan = (
+        _win_df()
+        .select(sub.f.rank().over(order_by="day").alias("r"))
+        .select(sub.f.last_value(sub.col("r")).over(order_by="r").alias("lv"))
+        .to_plan()
+    )
+    outer = plan.relations[-1].root.input.project
+    assert outer.expressions[0].WhichOneof("rex_type") == "window_function"
+    assert (
+        outer.input.project.expressions[0].WhichOneof("rex_type") == "window_function"
+    )
+
+
 # -- Phase (core-ext): Expand / unpivot -----------------------------------
 
 

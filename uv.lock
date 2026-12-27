@@ -291,17 +291,17 @@ wheels = [
 
 [[package]]
 name = "protobuf"
-version = "6.33.6"
+version = "7.37.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/66/70/e908e9c5e52ef7c3a6c7902c9dfbb34c7e29c25d2f81ade3856445fd5c94/protobuf-6.33.6.tar.gz", hash = "sha256:a6768d25248312c297558af96a9f9c929e8c4cee0659cb07e780731095f38135", size = 444531, upload-time = "2026-03-18T19:05:00.988Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/27/0a/5c3fb7b817c1ff3be1813a36ffc22cfdd92777109d6e630b7eead6a26eb8/protobuf-7.37.0.tar.gz", hash = "sha256:0d80590cc4d9a7b0ef96537fe9e4dcb5abc9219eea11c8f1db59156940a8ea68", size = 542334, upload-time = "2026-12-09T16:24:09.148Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/9f/2f509339e89cfa6f6a4c4ff50438db9ca488dec341f7e454adad60150b00/protobuf-6.33.6-cp310-abi3-win32.whl", hash = "sha256:7d29d9b65f8afef196f8334e80d6bc1d5d4adedb449971fefd3723824e6e77d3", size = 425739, upload-time = "2026-03-18T19:04:48.373Z" },
-    { url = "https://files.pythonhosted.org/packages/76/5d/683efcd4798e0030c1bab27374fd13a89f7c2515fb1f3123efdfaa5eab57/protobuf-6.33.6-cp310-abi3-win_amd64.whl", hash = "sha256:0cd27b587afca21b7cfa59a74dcbd48a50f0a6400cfb59391340ad729d91d326", size = 437089, upload-time = "2026-03-18T19:04:50.381Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/01/a3c3ed5cd186f39e7880f8303cc51385a198a81469d53d0fdecf1f64d929/protobuf-6.33.6-cp39-abi3-macosx_10_9_universal2.whl", hash = "sha256:9720e6961b251bde64edfdab7d500725a2af5280f3f4c87e57c0208376aa8c3a", size = 427737, upload-time = "2026-03-18T19:04:51.866Z" },
-    { url = "https://files.pythonhosted.org/packages/ee/90/b3c01fdec7d2f627b3a6884243ba328c1217ed2d978def5c12dc50d328a3/protobuf-6.33.6-cp39-abi3-manylinux2014_aarch64.whl", hash = "sha256:e2afbae9b8e1825e3529f88d514754e094278bb95eadc0e199751cdd9a2e82a2", size = 324610, upload-time = "2026-03-18T19:04:53.096Z" },
-    { url = "https://files.pythonhosted.org/packages/9b/ca/25afc144934014700c52e05103c2421997482d561f3101ff352e1292fb81/protobuf-6.33.6-cp39-abi3-manylinux2014_s390x.whl", hash = "sha256:c96c37eec15086b79762ed265d59ab204dabc53056e3443e702d2681f4b39ce3", size = 339381, upload-time = "2026-03-18T19:04:54.616Z" },
-    { url = "https://files.pythonhosted.org/packages/16/92/d1e32e3e0d894fe00b15ce28ad4944ab692713f2e7f0a99787405e43533a/protobuf-6.33.6-cp39-abi3-manylinux2014_x86_64.whl", hash = "sha256:e9db7e292e0ab79dd108d7f1a94fe31601ce1ee3f7b79e0692043423020b0593", size = 323436, upload-time = "2026-03-18T19:04:55.768Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/72/02445137af02769918a93807b2b7890047c32bfb9f90371cbc12688819eb/protobuf-6.33.6-py3-none-any.whl", hash = "sha256:77179e006c476e69bf8e8ce866640091ec42e1beb80b213c3900006ecfba6901", size = 170656, upload-time = "2026-03-18T19:04:59.826Z" },
+    { url = "https://files.pythonhosted.org/packages/53/e5/f82eb3a0ea14f7894eaa586320f3b62765365c2b49de1669836f2bc1f697/protobuf-7.37.0-cp310-abi3-macosx_10_9_universal2.whl", hash = "sha256:707d3e47a92fa0756dba406fef964afd19b43983dbeb95fda408c9915b78cd18", size = 486514, upload-time = "2026-12-09T16:24:01.444Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/5b/655cc1903e7a29fa381fe8a55e759ca4efb7d533bd2b49f1b73ccd96ab99/protobuf-7.37.0-cp310-abi3-manylinux2014_aarch64.whl", hash = "sha256:368db08a4a6eacc7e49aef867bda17fb7c41cf1e96acab55dd199647717a5a9c", size = 359447, upload-time = "2026-12-09T16:24:03.052Z" },
+    { url = "https://files.pythonhosted.org/packages/32/57/3a6a051f278024ca36d3907440f16bb3e9b78b119024605763be0fcda42d/protobuf-7.37.0-cp310-abi3-manylinux2014_s390x.whl", hash = "sha256:b6d0f41c620fb91af78294a053783a49ae4c7a4a85d6aa64924cefe8af875441", size = 377680, upload-time = "2026-12-09T16:24:04.134Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/dd/0bc7e56284e996545738a7b59fd96c41ace162f6f542aa6a9ddf6e55f670/protobuf-7.37.0-cp310-abi3-manylinux2014_x86_64.whl", hash = "sha256:b711b8fea9ed92527a2239b1fc22b6f70a05ef1d58ff602d4698e35f10b271c7", size = 360692, upload-time = "2026-12-09T16:24:05.171Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/d5/1ce7ef21ff50ca785f92d25e7a6ad5f01f971305da4c5e8aa37d7648b387/protobuf-7.37.0-cp310-abi3-win32.whl", hash = "sha256:863bc93c80781ae600eddd3b64f8a92a483585920c46283011fc88c647f9bc63", size = 459868, upload-time = "2026-12-09T16:24:06.111Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/4f/8f5e5c666de369b3eb8d4db6419425c7bbc7dd1ff8cddad21b0030960772/protobuf-7.37.0-cp310-abi3-win_amd64.whl", hash = "sha256:ede61b5c93df06bbb412067ea5b07cd150e1eddafe368a4434186947a4ae4522", size = 473735, upload-time = "2026-12-09T16:24:07.239Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/b9/9420b2bd42654b864959f81a62da48d3ec5504698a42d929a53167144640/protobuf-7.37.0-py3-none-any.whl", hash = "sha256:34913c332e903b77d163aa93648243d050ad93687dae8fdd4ea88a0a88911e6f", size = 181459, upload-time = "2026-12-09T16:24:08.163Z" },
 ]
 
 [[package]]
@@ -581,9 +581,9 @@ requires-dist = [
     { name = "protobuf", specifier = ">=5,<8" },
     { name = "pyyaml", marker = "extra == 'extensions'" },
     { name = "sqloxide", marker = "extra == 'sql'" },
-    { name = "substrait-antlr", marker = "extra == 'extensions'", specifier = "==0.106.0" },
-    { name = "substrait-extensions", specifier = "==0.106.0" },
-    { name = "substrait-protobuf", specifier = "==0.106.0" },
+    { name = "substrait-antlr", marker = "extra == 'extensions'", specifier = "==0.111.0" },
+    { name = "substrait-extensions", specifier = "==0.111.0" },
+    { name = "substrait-protobuf", specifier = "==0.111.0" },
 ]
 provides-extras = ["extensions", "sql"]
 
@@ -595,40 +595,40 @@ dev = [
     { name = "pytest", specifier = ">=7.0.0" },
     { name = "pyyaml" },
     { name = "sqloxide" },
-    { name = "substrait-antlr", specifier = "==0.106.0" },
+    { name = "substrait-antlr", specifier = "==0.111.0" },
 ]
 
 [[package]]
 name = "substrait-antlr"
-version = "0.106.0"
+version = "0.111.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "antlr4-python3-runtime" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/48/f3c42861d6dece4de85b76c6032572792bf211e278609663241343111b35/substrait_antlr-0.106.0.tar.gz", hash = "sha256:5b82be08a4839a71354d195d0d46c196ad50091ec85962bcee6d03744dd8578c", size = 70989, upload-time = "2026-10-11T08:12:07.501Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ed/fe/c6b71709e337b3e1b746de9da1ad66cee0524be7b5bb975435e789d54062/substrait_antlr-0.111.0.tar.gz", hash = "sha256:dd70c088b5e5eccae0c4daac39ef892a79182754c11690cfa08b1a50085b4e70", size = 71919, upload-time = "2026-12-27T08:06:04.304Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/c2/cee6353b7d028dd51cb6132ece67e234de763b285d3e47ba3fa9b7e409e1/substrait_antlr-0.106.0-py3-none-any.whl", hash = "sha256:823cf4895948552c9fc4c9daaf0c9dff2fca7ec89c766ab5fb85d876d5d9d180", size = 80071, upload-time = "2026-10-11T08:12:06.48Z" },
+    { url = "https://files.pythonhosted.org/packages/98/23/feb1b90ffdeedd4d2b60ab8c8e8c596e70b78464cda0094705a9b242335b/substrait_antlr-0.111.0-py3-none-any.whl", hash = "sha256:825fd23e49a2f865aca5d6054bbfdd18086e1d7a81b90ef2414d37a0912d5ec7", size = 80899, upload-time = "2026-12-27T08:06:03.53Z" },
 ]
 
 [[package]]
 name = "substrait-extensions"
-version = "0.106.0"
+version = "0.111.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/cb/3e/7d24d01ae49ac8c12c90c92263f27f969f2d5c09b89b00fa47a03d4ad5bc/substrait_extensions-0.106.0.tar.gz", hash = "sha256:f0ed3bc888ec457ccd9dabfe4282acf14719f73664a8cdf6b6349075f21f1715", size = 63676, upload-time = "2026-10-11T08:12:00.003Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/a0/008b959f017c2f471c759c110049e045265f8fb24d9f37b25fb494b93ea6/substrait_extensions-0.111.0.tar.gz", hash = "sha256:17a8e2f46787f65c036e11f0dae9aeda4907475c182797c433a42b892b509da9", size = 67257, upload-time = "2026-12-27T08:05:35.721Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/48/52064a7f18d798bb9a2f83eb940510c908385a3dd3dae8bba5cedff5e4b7/substrait_extensions-0.106.0-py3-none-any.whl", hash = "sha256:d0af6cc9f762a3cac455ff884d99398afb5da43575ab9c7d2c094f56975d6492", size = 128764, upload-time = "2026-10-11T08:11:58.788Z" },
+    { url = "https://files.pythonhosted.org/packages/10/07/09bb286f658b05c4d0f361882f604c7c4bfb6773c36da4facf207185d66c/substrait_extensions-0.111.0-py3-none-any.whl", hash = "sha256:cad516cc088926f62ffedff1f9cc928fb7b64002e77a4dc393df527b3480bf43", size = 132573, upload-time = "2026-12-27T08:05:34.843Z" },
 ]
 
 [[package]]
 name = "substrait-protobuf"
-version = "0.106.0"
+version = "0.111.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "protobuf" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/91/f5/3a9beb7175b4d79db0440a2c6400b24011ccd007829ca78af313d53248cd/substrait_protobuf-0.106.0.tar.gz", hash = "sha256:0f857ab9c5cc2d86f30de642bd8a80ff7b02964275db26bf08e6aa68ac3e84b4", size = 66831, upload-time = "2026-10-11T08:12:08.587Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/9d/10181c6703d6c0c12c02db6547fa3de86bcc0fe3c7b47c78371627da5170/substrait_protobuf-0.111.0.tar.gz", hash = "sha256:0c130f415d47e3f6905669c35c832bb6f352f050d454cc96d69266de9be1fb6f", size = 67968, upload-time = "2026-12-27T08:05:56.935Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/fe/1c43d04da8ec47b84180af3c6882c5a6faf1fc8ac354bf085e2749947d65/substrait_protobuf-0.106.0-py3-none-any.whl", hash = "sha256:d658fc16dc3795c0f2f5cd97a5812dedd89e96cd62d9ae4b256de1b5398ed47e", size = 72709, upload-time = "2026-10-11T08:12:07.647Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/63/ab2a716b42a7411c4b5f7f060808568c23d5e1a1071fff6b6fca0261e95e/substrait_protobuf-0.111.0-py3-none-any.whl", hash = "sha256:8b6bc76fc2b632d06e6e7e5e2fdc04f49d4fa61a48d29d913a54179cb743bf08", size = 73644, upload-time = "2026-12-27T08:05:56.064Z" },
 ]
 
 [[package]]

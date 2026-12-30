@@ -1,24 +1,15 @@
-import substrait.narwhals
-from substrait.builders.extended_expression import column
-from substrait.narwhals.dataframe import DataFrame
-from substrait.narwhals.expression import Expression
+"""The Narwhals integration layer for Substrait.
 
-__all__ = ["DataFrame", "Expression"]
+Installing this package registers it as a Narwhals plugin, so ``nw.from_native``
+accepts a :class:`substrait.dataframe.DataFrame` and Narwhals code builds Substrait
+plans on top of it. ``to_native()`` gives the Substrait DataFrame back.
 
+The backend itself is in ``substrait.narwhals._plugin``, which is imported on demand
+because Narwhals is not a dependency of this package.
 
-def col(name: str) -> Expression:
-    """Column selection."""
-    return Expression(column(name))
+Status: experimental -- it implements a subset of the Narwhals API.
+"""
 
-
-# TODO handle str_as_lit argument
-def parse_into_expr(expr, str_as_lit: bool):
-    return expr._to_compliant_expr(substrait.narwhals)
-
-
-# -- Narwhals plugin entry point ----------------------------------------------
-# Lets `nw.from_native` accept a `substrait.dataframe.DataFrame`. The backend is
-# imported on demand because Narwhals is not a dependency of this package.
 NATIVE_PACKAGE = "substrait"
 
 _executor = None

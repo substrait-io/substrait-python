@@ -26,8 +26,10 @@ from substrait.extension_registry import (
     current_collector,
 )
 from substrait.type_inference import (
+    GROUPING_SET_ID_COLUMN_NAME,
     _join_struct_from_schemas,
     _outer_anchor_binding,
+    has_grouping_set_id,
     infer_expression_type,
     infer_plan_schema,
     join_output_names,
@@ -959,7 +961,9 @@ def aggregate(
     ``grouping_sets`` is an optional list of index lists into
     ``grouping_expressions``; each becomes one ``Grouping`` (GROUPING SETS /
     ROLLUP / CUBE). When omitted, a single grouping over every expression is
-    emitted. ``filters`` is an optional list, parallel to ``measures``, of
+    emitted. With more than one set, the output ends with an ``i32`` column named
+    ``grouping_set_id`` holding the index of the set each row belongs to.
+    ``filters`` is an optional list, parallel to ``measures``, of
     per-measure ``FILTER (WHERE ...)`` predicates (or ``None``).
     """
 
@@ -1009,6 +1013,8 @@ def aggregate(
             for e in bound_grouping_expressions
             for name in _expression_output_names(e.referred_expr[0], ns, registry)
         ] + [e.referred_expr[0].output_names[0] for e in bound_measures]
+        if has_grouping_set_id(sets):
+            names.append(GROUPING_SET_ID_COLUMN_NAME)
 
         return _plan_from(
             [bound_input],

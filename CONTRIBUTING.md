@@ -95,6 +95,16 @@ The [examples](examples) run standalone, e.g. `uv run examples/builder_example.p
 
 Tests run in CI ([`test.yml`](.github/workflows/test.yml)) as `uv run --frozen pytest` across Python 3.10–3.14 on Linux, macOS and Windows. Because of `--frozen`, a change to dependencies has to land together with a regenerated [`uv.lock`](uv.lock) — and [`pixi.lock`](pixi.lock) when it affects the lint environment — or CI will fail on the stale lock file rather than on your change.
 
+### Narwhals test suite
+
+The Narwhals plugin (`substrait.narwhals`) has no tests of its own: it is tested by running Narwhals' test suite against it, with DataFusion executing the plans. This is a separate CI job, and `uv run pytest` does not include it.
+
+```
+uv run --group narwhals tests/narwhals/run_upstream_suite.py
+```
+
+The tests that do not pass yet are listed in [`known_failures.txt`](tests/narwhals/known_failures.txt), and the run fails if any other test fails or if a listed one starts to pass. After fixing some, or after changing the Narwhals or DataFusion version, regenerate the list with `--update` and review its diff: a line added is a test that used to pass. A test can also be on the list because of a gap in DataFusion rather than in the plugin.
+
 ### Integration tests
 
 [`tests/integration`](tests/integration) holds the tests that run against third-party Substrait implementations, which release on their own schedule: pyarrow as a producer whose output this library consumes, and DuckDB and DataFusion as consumers of the plans it builds.

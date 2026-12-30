@@ -148,3 +148,6 @@ src/substrait/_version.py
 
 # commitlint toolchain (see package.json)
 node_modules/
+
+# Narwhals checkouts made by tests/narwhals/run_upstream_suite.py
+/.narwhals/

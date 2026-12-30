@@ -1,25 +1,25 @@
-"""Pytest plugin that runs Narwhals' own test suite against ``substrait.narwhals``.
+"""Pytest plugin that points Narwhals' own test suite at ``substrait.narwhals``.
 
-From a Narwhals checkout matching the installed version::
-
-    PYTHONPATH=<this directory> pytest tests -p upstream_suite_plugin \
-        --use-external-constructor
-
-Plans run on DataFusion, so a failure can be the engine's and not ours.
+Loaded by ``run_upstream_suite.py``. Plans run on DataFusion, so a failure can be the
+engine's and not ours.
 """
 
 import itertools
+from pathlib import Path
 
 import pyarrow as pa
 import pytest
-from datafusion import SessionContext
+from datafusion import SessionConfig, SessionContext
 from datafusion import substrait as ss
 
 import substrait.dataframe as sub
 import substrait.narwhals
 from substrait.builders import type as t
 
-_ctx = SessionContext()
+KNOWN_FAILURES = Path(__file__).with_name("known_failures.txt")
+
+# One partition, so that row order does not depend on the number of CPUs.
+_ctx = SessionContext(SessionConfig().with_target_partitions(1))
 _ids = itertools.count()
 
 _TYPES = {
@@ -77,3 +77,41 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize("constructor", [substrait_constructor], ids=["substrait"])
     if "constructor_pandas_like" in metafunc.fixturenames:
         metafunc.parametrize("constructor_pandas_like", [], ids=[])
+
+
+def pytest_addoption(parser):
+    parser.addoption("--update-known-failures", action="store_true")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Keep the tests that use our constructor and mark the known failures."""
+    ours = [i for i in items if "substrait" in i.name]
+    config.hook.pytest_deselected(items=[i for i in items if "substrait" not in i.name])
+    items[:] = ours
+    if config.getoption("--update-known-failures"):
+        return
+    known = set(KNOWN_FAILURES.read_text(encoding="utf-8").splitlines())
+    for item in ours:
+        if item.nodeid in known:
+            item.add_marker(pytest.mark.xfail(reason="known failure", strict=True))
+            # Formatting hundreds of tracebacks nobody reads takes most of the run.
+            item.repr_failure = lambda _excinfo: "known failure"
+
+
+_failed = set()
+
+
+def pytest_runtest_logreport(report):
+    if report.failed:
+        _failed.add(report.nodeid)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not session.config.getoption("--update-known-failures"):
+        return
+    # Anything but "all passed" or "some failed" means the run is incomplete.
+    if exitstatus not in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED):
+        return
+    KNOWN_FAILURES.write_text("".join(f"{t}\n" for t in sorted(_failed)), "utf-8")
+    session.exitstatus = pytest.ExitCode.OK

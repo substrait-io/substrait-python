@@ -6,6 +6,7 @@
 # which uses the Substrait-native DataFrame in `substrait.dataframe`.
 #
 # /// script
+# requires-python = ">=3.11"
 # dependencies = [
 #   "narwhals==2.31.0",
 #   "substrait[extensions] @ file:///${PROJECT_ROOT}/"

@@ -787,7 +787,13 @@ class Expr:
         them; ``descending``/``nulls_last`` apply to the ordering. A frame may be
         given as ``rows=(start, end)`` or ``range=(start, end)`` where each
         endpoint is an int offset (negative = preceding, ``0`` = current row,
-        positive = following) or ``None`` = unbounded.
+        positive = following) or ``None`` = unbounded. Without a frame, the SQL
+        default applies: ``range=(None, 0)`` if ``order_by`` is given, else the
+        whole partition (``range=(None, None)``).
+
+        Call ``over()`` once per window function: as in SQL, a window function
+        takes a single ``OVER`` clause, and a second call raises ``TypeError``.
+        For a window over another window's result, use two ``select`` calls.
         """
         if rows is not None and range is not None:
             raise ValueError("specify at most one of rows= or range=")
@@ -806,6 +812,18 @@ class Expr:
             if expr.WhichOneof("rex_type") != "window_function":
                 raise TypeError("over() applies only to window functions")
             wf = expr.window_function
+            if (
+                wf.bounds_type
+                != stalg.Expression.WindowFunction.BOUNDS_TYPE_UNSPECIFIED
+            ):
+                # Every over() sets a bounds type, and window function builders
+                # do not, so a set bounds type means over() was already applied.
+                # Each over() is a complete OVER clause; merging two of them
+                # has no meaning a reader could rely on.
+                raise TypeError(
+                    "over() was already applied to this window function; pass "
+                    "partition_by, order_by and the frame in a single over() call"
+                )
             for p in partitions:
                 key = p.unbound if isinstance(p, Expr) else column(p)
                 bound_p = resolve_expression(key, base_schema, registry)
@@ -818,16 +836,23 @@ class Expr:
                         expr=bound_k.referred_expr[0].expression, direction=direction
                     )
                 )
-            frame = rows if rows is not None else range
-            if frame is not None:
-                wf.bounds_type = (
-                    stalg.Expression.WindowFunction.BOUNDS_TYPE_ROWS
-                    if rows is not None
-                    else stalg.Expression.WindowFunction.BOUNDS_TYPE_RANGE
-                )
-                lower, upper = frame
-                wf.lower_bound.CopyFrom(_window_bound(lower))
-                wf.upper_bound.CopyFrom(_window_bound(upper))
+            if rows is not None:
+                wf.bounds_type = stalg.Expression.WindowFunction.BOUNDS_TYPE_ROWS
+                lower, upper = rows
+            else:
+                # The spec requires producers to set a bounds type. Without an
+                # explicit frame, use SQL's default: RANGE BETWEEN UNBOUNDED
+                # PRECEDING AND CURRENT ROW with an ordering, else the whole
+                # partition.
+                wf.bounds_type = stalg.Expression.WindowFunction.BOUNDS_TYPE_RANGE
+                if range is not None:
+                    lower, upper = range
+                elif order_keys:
+                    lower, upper = None, 0
+                else:
+                    lower, upper = None, None
+            wf.lower_bound.CopyFrom(_window_bound(lower))
+            wf.upper_bound.CopyFrom(_window_bound(upper))
             return bound
 
         return Expr(resolve)

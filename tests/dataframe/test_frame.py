@@ -327,6 +327,20 @@ def test_grouping_sets_match_builder(group, sets):
     assert fluent.SerializeToString() == raw.SerializeToString()
 
 
+def test_unaliased_measures_are_named_after_their_function():
+    plan = (
+        _sales_df()
+        .group_by("region")
+        .agg(sub.f.sum(sub.col("amount")), sub.f.min(sub.col("amount")))
+        .to_plan()
+    )
+    assert list(plan.relations[-1].root.names) == [
+        "region",
+        "sum(amount)",
+        "min(amount)",
+    ]
+
+
 def test_agg_filter_matches_builder():
     fluent = (
         _sales_df()

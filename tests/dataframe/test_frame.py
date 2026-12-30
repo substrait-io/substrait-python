@@ -33,6 +33,7 @@ from substrait.builders.plan import write_named_table as b_write
 from substrait.builders.type import fp64, i64, named_struct, string, struct
 from substrait.dataframe.frame import _JOIN_TYPES
 from substrait.extension_registry import ExtensionRegistry
+from substrait.type_inference import infer_plan_schema
 
 registry = ExtensionRegistry(load_default_extensions=True)
 
@@ -325,6 +326,71 @@ def test_grouping_sets_match_builder(group, sets):
         grouping_sets=sets,
     )(registry)
     assert fluent.SerializeToString() == raw.SerializeToString()
+
+
+def _names_and_kinds(df):
+    schema = infer_plan_schema(df.to_plan(), registry=registry)
+    return list(
+        zip(
+            schema.names,
+            [t.WhichOneof("kind") for t in schema.struct.types],
+            strict=True,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "group, has_set_id",
+    [
+        (lambda df: df.group_by("region", "dept"), False),
+        (lambda df: df.group_by("region", "dept", grouping_sets=[[0, 1]]), False),
+        (lambda df: df.group_by("region", "dept", grouping_sets=[[0], [1]]), True),
+        (lambda df: df.rollup("region", "dept"), True),
+        (lambda df: df.cube("region", "dept"), True),
+    ],
+)
+def test_grouping_set_id_is_named(group, has_set_id):
+    df = group(_sales_df()).agg(sub.f.sum(sub.col("amount")).alias("t"))
+    expected = [("region", "string"), ("dept", "string"), ("t", "fp64")]
+    if has_set_id:
+        expected.append(("grouping_set_id", "i32"))
+    assert _names_and_kinds(df) == expected
+
+
+@pytest.mark.parametrize(
+    "verb, expected",
+    [
+        (lambda df: df.select("t"), [("t", "fp64")]),
+        (lambda df: df.select("grouping_set_id"), [("grouping_set_id", "i32")]),
+        (
+            lambda df: df.rename({"t": "total"}),
+            [("region", "string"), ("total", "fp64"), ("grouping_set_id", "i32")],
+        ),
+        (
+            lambda df: df.drop("grouping_set_id"),
+            [("region", "string"), ("t", "fp64")],
+        ),
+        (
+            lambda df: df.with_columns(u=sub.col("t")),
+            [
+                ("region", "string"),
+                ("t", "fp64"),
+                ("grouping_set_id", "i32"),
+                ("u", "fp64"),
+            ],
+        ),
+    ],
+)
+def test_verbs_after_rollup_pick_the_right_columns(verb, expected):
+    df = _sales_df().rollup("region").agg(sub.f.sum(sub.col("amount")).alias("t"))
+    assert _names_and_kinds(verb(df)) == expected
+
+
+def test_write_after_rollup_names_every_column():
+    df = _sales_df().rollup("region").agg(sub.f.sum(sub.col("amount")).alias("t"))
+    write = df.write_named_table("out").to_plan().relations[-1].root.input.write
+    assert list(write.table_schema.names) == ["region", "t", "grouping_set_id"]
+    assert len(write.table_schema.struct.types) == 3
 
 
 def test_agg_filter_matches_builder():

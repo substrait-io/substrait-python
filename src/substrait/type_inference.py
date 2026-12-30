@@ -828,6 +828,17 @@ def infer_extended_expression_schema(
 # Name of the extra boolean column a mark join appends to its output.
 JOIN_MARK_COLUMN_NAME = "mark"
 
+# Name of the i32 column an aggregate with several grouping sets appends to its
+# output. The spec requires the column but does not name it.
+GROUPING_SET_ID_COLUMN_NAME = "grouping_set_id"
+
+
+def has_grouping_set_id(groupings) -> bool:
+    """Whether an aggregate with these grouping sets appends the grouping set
+    index to its output. Shared by the inferred types and the RelRoot names so
+    the two never disagree in count."""
+    return len(groupings) > 1
+
 
 def _join_column_shape(type_name: str) -> str:
     """Which columns a join emits, by join-type NAME (shared across all join
@@ -1149,9 +1160,9 @@ def infer_rel_schema(rel: stalg.Rel, *, registry=None, subtrees=()) -> stt.Type.
         measure_types = [m.measure.output_type for m in rel.aggregate.measures]
 
         grouping_identifier_types = (
-            []
-            if len(rel.aggregate.groupings) <= 1
-            else [stt.Type(i32=stt.Type.I32(nullability=stt.Type.NULLABILITY_REQUIRED))]
+            [stt.Type(i32=stt.Type.I32(nullability=stt.Type.NULLABILITY_REQUIRED))]
+            if has_grouping_set_id(rel.aggregate.groupings)
+            else []
         )
 
         raw_schema = stt.Type.Struct(

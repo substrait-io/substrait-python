@@ -8,12 +8,15 @@ missing.
 Substrait plans do not run by themselves, so ``collect`` hands the plan to the
 engine registered with :func:`substrait.narwhals.set_executor`.
 
-This builds on ``narwhals._sql``, which is private to Narwhals and may change
-between releases.
+Built on the public ``narwhals.compliant`` protocols. The few helpers imported from
+the private ``narwhals._utils`` are the ones other Narwhals plugins rely on too.
 """
 
 from __future__ import annotations
 
+import string
+from functools import partial, reduce
+from operator import and_, or_
 from typing import Any
 
 import substrait.type_pb2 as stt
@@ -21,18 +24,23 @@ import substrait.type_pb2 as stt
 import narwhals as nw
 import substrait.dataframe as sub
 import substrait.narwhals
-from narwhals._compliant import CompliantSelector, LazySelectorNamespace
-from narwhals._sql.dataframe import SQLLazyFrame
-from narwhals._sql.expr import SQLExpr
-from narwhals._sql.expr_dt import SQLExprDateTimeNamesSpace
-from narwhals._sql.expr_str import SQLExprStringNamespace
-from narwhals._sql.namespace import SQLNamespace
 from narwhals._utils import (
-    Implementation,
     check_column_names_are_unique,
     not_implemented,
     parse_columns_to_drop,
 )
+from narwhals.compliant import (
+    CompliantExpr,
+    CompliantExprNameNamespace,
+    CompliantLazyFrame,
+    CompliantNamespace,
+    CompliantSelector,
+    CompliantSelectorNamespace,
+    DateTimeNamespace,
+    StringNamespace,
+)
+from narwhals.exceptions import MultiOutputExpressionError
+from narwhals.utils import Implementation
 from substrait.builders import type as _t
 from substrait.builders.extended_expression import resolve_expression
 from substrait.type_inference import (
@@ -71,18 +79,6 @@ _TIME_UNITS = {0: "s", 3: "ms", 6: "us", 9: "ns"}
 
 # Numeric kinds from narrowest to widest, for operand promotion.
 _NUMERIC = ["i8", "i16", "i32", "i64", "fp32", "fp64"]
-
-# Narwhals' SQL function names that differ from the Substrait ones.
-_FUNCTIONS = {
-    "isnull": "is_null",
-    "isnotnull": "is_not_null",
-    "isnan": "is_nan",
-    "ceiling": "ceil",
-    "log": "ln",
-    "length": "char_length",
-    "to_lowercase": "lower",
-    "to_uppercase": "upper",
-}
 
 
 def to_narwhals_dtype(type_: stt.Type, dtypes: Any) -> Any:
@@ -172,42 +168,101 @@ def _align(exprs: Any, build: Any) -> sub.Expr:
 
 
 def _call(name: str, *args: Any) -> sub.Expr:
-    name = _FUNCTIONS.get(name, name)
-    if name not in sub.f:
-        raise NotImplementedError(f"function {name!r} has no Substrait mapping yet")
-    exprs = [a if isinstance(a, sub.Expr) else sub.lit(a) for a in args]
-    return _align(exprs, getattr(sub.f, name))
+    """Call the Substrait function ``name``, aligning the argument types."""
+    return _align([_lit(a) for a in args], getattr(sub.f, name))
 
 
-def _op(name: str, *, swap: bool = False) -> Any:
-    def method(self: Any, other: Any) -> Any:
-        def call(expr: Any, other: Any) -> sub.Expr:
-            return _call(name, other, expr) if swap else _call(name, expr, other)
-
-        result = self._with_binary(call, other)
-        return result.alias("literal") if swap else result
-
-    return method
+def _lit(value: Any) -> sub.Expr:
+    if isinstance(value, sub.Expr):
+        return value
+    return _Null() if value is None else sub.lit(value)
 
 
-class SubstraitExpr(SQLExpr["SubstraitLazyFrame", sub.Expr]):
+def _coalesce(*exprs: Any) -> sub.Expr:
+    return _align([_lit(e) for e in exprs], sub.coalesce)
+
+
+def _when(condition: sub.Expr, value: Any, otherwise: Any = None) -> sub.Expr:
+    return _align(
+        [_lit(value), _lit(otherwise)],
+        lambda then, else_: sub.when(condition).then(then).otherwise(else_),
+    )
+
+
+def _true_divide(left: sub.Expr, right: sub.Expr) -> sub.Expr:
+    # Substrait's integer divide truncates; Narwhals' `/` never does.
+    return _call("divide", left.cast(_t.fp64()), right.cast(_t.fp64()))
+
+
+def _xor(left: sub.Expr, right: sub.Expr) -> sub.Expr:
+    return (left | right) & ~(left & right)
+
+
+def _unary(func: Any) -> Any:
+    """An ``Expr`` method applying ``func`` (or a named function) to each value."""
+    if isinstance(func, str):
+        return lambda self: self._elementwise(lambda expr: _call(func, expr))
+    return lambda self: self._elementwise(func)
+
+
+def _binary(func: Any, *, swap: bool = False) -> Any:
+    """An operator method; ``swap`` builds the reflected one."""
+
+    def apply(left: sub.Expr, right: sub.Expr) -> sub.Expr:
+        return _call(func, left, right) if isinstance(func, str) else func(left, right)
+
+    if swap:
+        return lambda self, other: self._elementwise(
+            lambda expr, other: apply(other, expr), other
+        ).alias("literal")
+    return lambda self, other: self._elementwise(apply, other)
+
+
+def _length_changing(instead_of: str, use: str) -> Any:
+    return not_implemented(
+        hint="Length-changing expressions are not supported for this backend.\n\n"
+        f"Hint: instead of `{instead_of}`, use `{use}`."
+    )
+
+
+def _ignoring_nulls(name: str, cols: Any) -> sub.Expr:
+    """``least``/``greatest`` over the non-null ``cols``, null only if all are.
+
+    The standard ``*_skip_null`` variants say this directly, but DataFusion does
+    not support them. Replacing each null with another column's value does not
+    change the result.
+    """
+    return _call(name, *(_coalesce(col, *cols) for col in cols))
+
+
+class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
+    """A function from a frame to one ``substrait.dataframe`` expression per output.
+
+    ``window`` does the same for the expression evaluated over a partition. It is
+    only defined where that needs no window function, i.e. for literals and
+    elementwise functions of them.
+    """
+
     _implementation = Implementation.UNKNOWN
+    _window: Any = None
 
     def __init__(
         self,
         call: Any,
-        window_function: Any = None,
+        window: Any = None,
         *,
         evaluate_output_names: Any,
         alias_output_names: Any,
         version: Any,
-        implementation: Any = Implementation.UNKNOWN,
     ) -> None:
         self._call = call
-        self._window_function = window_function
+        self._window = window
         self._evaluate_output_names = evaluate_output_names
         self._alias_output_names = alias_output_names
         self._version = version
+
+    def __call__(self, df: Any) -> Any:
+        return self._call(df)
 
     def __narwhals_namespace__(self) -> SubstraitNamespace:
         return SubstraitNamespace(version=self._version)
@@ -223,78 +278,169 @@ class SubstraitExpr(SQLExpr["SubstraitLazyFrame", sub.Expr]):
 
     @classmethod
     def from_column_indices(cls, *column_indices: int, context: Any) -> Any:
-        return cls(
-            lambda df: [sub.col(df.columns[i]) for i in column_indices],
-            evaluate_output_names=cls._eval_names_indices(column_indices),
-            alias_output_names=None,
-            version=context._version,
+        return cls.from_column_names(
+            lambda df: [df.columns[i] for i in column_indices], context=context
         )
 
-    @classmethod
-    def _alias_native(cls, expr: sub.Expr, name: str, /) -> sub.Expr:
-        return expr.alias(name)
+    def _over_partition(self, df: Any) -> Any:
+        if self._window is None:
+            raise NotImplementedError("window expressions are not implemented yet")
+        return self._window(df)
 
-    def _window_expression(self, *args: Any, **kwargs: Any) -> sub.Expr:
-        raise NotImplementedError("window expressions are not implemented yet")
+    def _replace(self, call: Any, window: Any) -> Any:
+        return SubstraitExpr(
+            call,
+            window,
+            evaluate_output_names=self._evaluate_output_names,
+            alias_output_names=self._alias_output_names,
+            version=self._version,
+        )
 
-    def _count_star(self) -> sub.Expr:
-        raise NotImplementedError("count(*) is not implemented yet")
+    def _elementwise(self, func: Any, *others: Any) -> Any:
+        """Apply ``func`` to each output, along with the single output of ``others``."""
+
+        def evaluate(df: Any, run: Any) -> Any:
+            args = [_single(run(other, df)) for other in others]
+            return [func(expr, *args) for expr in run(self, df)]
+
+        return self._replace(
+            lambda df: evaluate(df, SubstraitExpr.__call__),
+            lambda df: evaluate(df, SubstraitExpr._over_partition),
+        )
+
+    def over(self, partition_by: Any, order_by: Any) -> Any:
+        if order_by:
+            raise NotImplementedError("window expressions are not implemented yet")
+        return self._replace(self._over_partition, None)
 
     def broadcast(self) -> Any:
-        return self.over([sub.lit(1)], [])
+        return self.over([], [])
 
-    __eq__ = _op("equal")  # type: ignore[assignment]
-    __ne__ = _op("not_equal")  # type: ignore[assignment]
-    __lt__ = _op("lt")
-    __le__ = _op("lte")
-    __gt__ = _op("gt")
-    __ge__ = _op("gte")
-    __add__ = _op("add")
-    __sub__ = _op("subtract")
-    __rsub__ = _op("subtract", swap=True)
-    __mul__ = _op("multiply")
-    __and__ = _op("and")
-    __or__ = _op("or")
+    # -- names ------------------------------------------------------------
+    def _output_names(self, df: Any) -> Any:
+        names = self._evaluate_output_names(df)
+        rename = self._alias_output_names
+        return names if rename is None else rename(names)
 
-    @staticmethod
-    def _true_divide(expr: sub.Expr, other: sub.Expr) -> sub.Expr:
-        # Substrait's integer divide truncates; Narwhals' `/` never does.
-        return _call("divide", expr.cast(_t.fp64()), other.cast(_t.fp64()))
+    def _with_alias_output_names(self, func: Any) -> Any:
+        current = self._alias_output_names
+        if func is None or current is None:
+            combined = func
+        else:
 
-    def __truediv__(self, other: Any) -> Any:
-        return self._with_binary(self._true_divide, other)
+            def combined(names: Any) -> Any:
+                return func(current(names))
 
-    def __rtruediv__(self, other: Any) -> Any:
-        return self._with_binary(
-            lambda expr, other: self._true_divide(other, expr), other
-        ).alias("literal")
+        return SubstraitExpr(
+            self._call,
+            self._window,
+            evaluate_output_names=self._evaluate_output_names,
+            alias_output_names=combined,
+            version=self._version,
+        )
 
-    def __invert__(self) -> Any:
-        return self._with_elementwise(lambda expr: ~expr)
+    def alias(self, name: str) -> Any:
+        def rename(names: Any) -> Any:
+            if len(names) != 1:
+                raise ValueError(
+                    f"Expected function with single output, found output names: {names}"
+                )
+            return [name]
 
-    def __neg__(self) -> Any:
-        return self._with_elementwise(lambda expr: -expr)
+        return self._with_alias_output_names(rename)
 
-    def is_nan(self) -> Any:
-        return self._with_elementwise(lambda expr: _call("is_nan", expr))
+    @property
+    def name(self) -> Any:
+        return SubstraitNameNamespace(self)
 
-    def is_finite(self) -> Any:
-        return self._with_elementwise(lambda expr: _call("is_finite", expr))
+    # -- operators --------------------------------------------------------
+    __eq__ = _binary("equal")  # type: ignore[assignment]
+    __ne__ = _binary("not_equal")  # type: ignore[assignment]
+    __lt__ = _binary("lt")
+    __le__ = _binary("lte")
+    __gt__ = _binary("gt")
+    __ge__ = _binary("gte")
+    __add__ = _binary("add")
+    __sub__ = _binary("subtract")
+    __rsub__ = _binary("subtract", swap=True)
+    __mul__ = _binary("multiply")
+    __truediv__ = _binary(_true_divide)
+    __rtruediv__ = _binary(_true_divide, swap=True)
+    __and__ = _binary("and")
+    __or__ = _binary("or")
+    __xor__ = _binary(_xor)
+    __invert__ = _unary(lambda expr: ~expr)
+    __neg__ = _unary(lambda expr: -expr)
 
-    def is_in(self, other: Any) -> Any:
-        return self._with_elementwise(lambda expr: expr.is_in(list(other)))
+    # -- elementwise ------------------------------------------------------
+    abs = _unary("abs")
+    ceil = _unary("ceil")
+    cos = _unary("cos")
+    exp = _unary("exp")
+    floor = _unary("floor")
+    is_finite = _unary("is_finite")
+    is_nan = _unary("is_nan")
+    is_null = _unary("is_null")
+    sin = _unary("sin")
+
+    def cast(self, dtype: Any) -> Any:
+        target = to_substrait_type(dtype)
+        return self._elementwise(lambda expr: expr.cast(target))
+
+    # least/greatest return null if any argument is null, but some engines (e.g.
+    # DataFusion) skip nulls instead, so a null value is kept null explicitly.
+    def clip(self, lower_bound: Any, upper_bound: Any) -> Any:
+        return self._elementwise(
+            lambda expr, low, high: _when(
+                expr.is_not_null(), _call("greatest", _call("least", expr, high), low)
+            ),
+            lower_bound,
+            upper_bound,
+        )
+
+    def clip_lower(self, lower_bound: Any) -> Any:
+        return self._elementwise(
+            lambda expr, low: _when(expr.is_not_null(), _call("greatest", expr, low)),
+            lower_bound,
+        )
+
+    def clip_upper(self, upper_bound: Any) -> Any:
+        return self._elementwise(
+            lambda expr, high: _when(expr.is_not_null(), _call("least", expr, high)),
+            upper_bound,
+        )
+
+    def fill_nan(self, value: Any) -> Any:
+        return self._elementwise(lambda expr: _when(expr.is_nan(), value, expr))
 
     def fill_null(self, value: Any, strategy: Any, limit: Any) -> Any:
         if strategy is not None:
             raise NotImplementedError("fill_null(strategy=...) is not implemented yet")
-        return self._with_elementwise(
-            lambda expr, value: self._coalesce(expr, value),
-            expression_args={"value": value},
+        return self._elementwise(_coalesce, value)
+
+    def is_in(self, other: Any) -> Any:
+        return self._elementwise(lambda expr: expr.is_in(list(other)))
+
+    def log(self, base: float) -> Any:
+        def func(expr: sub.Expr) -> sub.Expr:
+            logarithm = _true_divide(_call("ln", expr), _call("ln", float(base)))
+            return _when(
+                _call("lt", expr, 0),
+                float("nan"),
+                _when(_call("equal", expr, 0), float("-inf"), logarithm),
+            )
+
+        return self._elementwise(func)
+
+    def round(self, decimals: int) -> Any:
+        return self._elementwise(
+            lambda expr: sub.f.round(expr, sub.lit(decimals, _t.i32()))
         )
 
-    def cast(self, dtype: Any) -> Any:
-        target = to_substrait_type(dtype)
-        return self._with_elementwise(lambda expr: expr.cast(target))
+    def sqrt(self) -> Any:
+        return self._elementwise(
+            lambda expr: _when(_call("lt", expr, 0), float("nan"), _call("sqrt", expr))
+        )
 
     @property
     def str(self) -> Any:
@@ -304,79 +450,190 @@ class SubstraitExpr(SQLExpr["SubstraitLazyFrame", sub.Expr]):
     def dt(self) -> Any:
         return SubstraitDateTimeNamespace(self)
 
-    __mod__ = not_implemented()
-    __rmod__ = not_implemented()
     __floordiv__ = not_implemented()
-    __rfloordiv__ = not_implemented()
+    __mod__ = not_implemented()
     __pow__ = not_implemented()
+    __rfloordiv__ = not_implemented()
+    __rmod__ = not_implemented()
     __rpow__ = not_implemented()
-    first = not_implemented()
-    last = not_implemented()
+    all = not_implemented()
+    any = not_implemented()
     any_value = not_implemented()
-    mode = not_implemented()
-    skew = not_implemented()
+    bin_intervals = not_implemented()
+    cat = not_implemented()
+    count = not_implemented()
+    cum_count = not_implemented()
+    cum_max = not_implemented()
+    cum_min = not_implemented()
+    cum_prod = not_implemented()
+    cum_sum = not_implemented()
+    diff = not_implemented()
+    drop_nulls = _length_changing(
+        "lf.select(nw.col('a').drop_nulls())", "lf.drop_nulls(subset=['a'])"
+    )
+    ewm_mean = not_implemented()
+    filter = _length_changing(
+        "lf.select(nw.col('a').filter(nw.col('b') > 0))",
+        "lf.filter(nw.col('b') > 0).select('a')",
+    )
+    first = not_implemented()
+    is_first_distinct = not_implemented()
+    is_last_distinct = not_implemented()
+    is_unique = not_implemented()
     kurtosis = not_implemented()
-    quantile = not_implemented()
+    last = not_implemented()
     len = not_implemented()
-    null_count = not_implemented()
-    replace_strict = not_implemented()
     list = not_implemented()
     map = not_implemented()
+    map_batches = not_implemented()
+    max = not_implemented()
+    mean = not_implemented()
+    median = not_implemented()
+    min = not_implemented()
+    mode = not_implemented()
+    n_unique = not_implemented()
+    null_count = not_implemented()
+    quantile = not_implemented()
+    rank = not_implemented()
+    replace_strict = not_implemented()
+    rolling_mean = not_implemented()
+    rolling_std = not_implemented()
+    rolling_sum = not_implemented()
+    rolling_var = not_implemented()
+    shift = not_implemented()
+    skew = not_implemented()
+    std = not_implemented()
     struct = not_implemented()
+    sum = not_implemented()
+    unique = _length_changing(
+        "lf.select(nw.col('a').unique())", "lf.select('a').unique()"
+    )
+    var = not_implemented()
 
 
-class SubstraitStringNamespace(SQLExprStringNamespace[SubstraitExpr]):
-    strip_chars_start = not_implemented()
+def _single(exprs: Any) -> sub.Expr:
+    if len(exprs) != 1:
+        raise MultiOutputExpressionError(
+            "multi-output expressions not allowed in this context"
+        )
+    return exprs[0]
+
+
+class SubstraitNameNamespace(CompliantExprNameNamespace[SubstraitExpr]):
+    def __init__(self, expr: SubstraitExpr) -> None:
+        self._expr = expr
+
+    def _from_callable(self, func: Any, /) -> Any:
+        return self._expr._with_alias_output_names(
+            None if func is None else lambda names: [func(name) for name in names]
+        )
+
+
+class SubstraitStringNamespace(StringNamespace[SubstraitExpr]):
+    def __init__(self, expr: SubstraitExpr) -> None:
+        self._expr = expr
+
+    def contains(self, pattern: Any, *, literal: bool) -> Any:
+        if not literal:
+            raise NotImplementedError(
+                "str.contains with a regex is not implemented yet"
+            )
+        return self._expr._elementwise(partial(_call, "contains"), pattern)
+
+    def ends_with(self, suffix: Any) -> Any:
+        return self._expr._elementwise(partial(_call, "ends_with"), suffix)
+
+    def starts_with(self, prefix: Any) -> Any:
+        return self._expr._elementwise(partial(_call, "starts_with"), prefix)
+
+    def len_chars(self) -> Any:
+        return self._expr._elementwise(partial(_call, "char_length"))
+
+    def replace_all(self, value: Any, pattern: str, *, literal: bool) -> Any:
+        # Substrait's regexp_replace replaces every match unless told otherwise.
+        function = "replace" if literal else "regexp_replace"
+        return self._expr._elementwise(
+            lambda expr, value: _call(function, expr, pattern, value), value
+        )
+
+    def strip_chars(self, characters: str | None) -> Any:
+        chars = string.whitespace if characters is None else characters
+        return self._expr._elementwise(lambda expr: _call("trim", expr, chars))
+
+    def to_lowercase(self) -> Any:
+        return self._expr._elementwise(partial(_call, "lower"))
+
+    def to_uppercase(self) -> Any:
+        return self._expr._elementwise(partial(_call, "upper"))
+
+    pad_end = not_implemented()
+    pad_start = not_implemented()
+    replace = not_implemented()
+    slice = not_implemented()
+    split = not_implemented()
     strip_chars_end = not_implemented()
-    to_datetime = not_implemented()
+    strip_chars_start = not_implemented()
     to_date = not_implemented()
+    to_datetime = not_implemented()
     to_time = not_implemented()
     to_titlecase = not_implemented()
-    replace = not_implemented()
+    zfill = not_implemented()
 
 
-class SubstraitDateTimeNamespace(SQLExprDateTimeNamesSpace[SubstraitExpr]):
-    to_string = not_implemented()
-    replace_time_zone = not_implemented()
+class SubstraitDateTimeNamespace(DateTimeNamespace[SubstraitExpr]):
+    def __init__(self, expr: SubstraitExpr) -> None:
+        self._expr = expr
+
     convert_time_zone = not_implemented()
-    timestamp = not_implemented()
-    millisecond = not_implemented()
+    date = not_implemented()
+    day = not_implemented()
+    hour = not_implemented()
     microsecond = not_implemented()
+    millisecond = not_implemented()
+    minute = not_implemented()
+    month = not_implemented()
     nanosecond = not_implemented()
-    weekday = not_implemented()
-    total_minutes = not_implemented()
-    total_seconds = not_implemented()
-    total_milliseconds = not_implemented()
-    total_microseconds = not_implemented()
-    total_nanoseconds = not_implemented()
-    truncate = not_implemented()
     offset_by = not_implemented()
+    ordinal_day = not_implemented()
+    replace_time_zone = not_implemented()
+    second = not_implemented()
+    timestamp = not_implemented()
+    to_string = not_implemented()
+    total_microseconds = not_implemented()
+    total_milliseconds = not_implemented()
+    total_minutes = not_implemented()
+    total_nanoseconds = not_implemented()
+    total_seconds = not_implemented()
+    truncate = not_implemented()
+    weekday = not_implemented()
+    year = not_implemented()
 
 
 class SubstraitSelector(  # type: ignore[misc]
     CompliantSelector["SubstraitLazyFrame", sub.Expr], SubstraitExpr
 ):
-    _window_function: Any = None
-
     def _to_expr(self) -> SubstraitExpr:
-        return SubstraitExpr(
-            self._call,
-            self._window_function,
-            evaluate_output_names=self._evaluate_output_names,
-            alias_output_names=self._alias_output_names,
-            version=self._version,
-        )
+        return self._replace(self._call, self._window)
 
 
-class SubstraitSelectorNamespace(LazySelectorNamespace["SubstraitLazyFrame", sub.Expr]):
+class SubstraitSelectorNamespace(
+    CompliantSelectorNamespace["SubstraitLazyFrame", sub.Expr]
+):
     @property
     def _selector(self) -> type[SubstraitSelector]:
         return SubstraitSelector
 
+    def _iter_columns(self, df: Any, /) -> Any:
+        return (sub.col(name) for name in df.columns)
 
-class SubstraitNamespace(
-    SQLNamespace["SubstraitLazyFrame", SubstraitExpr, sub.DataFrame, sub.Expr]
-):
+    def _iter_schema(self, df: Any, /) -> Any:
+        return iter(df.schema.items())
+
+    def _iter_columns_dtypes(self, df: Any, /) -> Any:
+        return ((sub.col(name), dtype) for name, dtype in df.schema.items())
+
+
+class SubstraitNamespace(CompliantNamespace["SubstraitLazyFrame", SubstraitExpr]):
     _implementation = Implementation.UNKNOWN
 
     def __init__(self, *, version: Any) -> None:
@@ -387,32 +644,21 @@ class SubstraitNamespace(
         return SubstraitExpr
 
     @property
-    def _lazyframe(self) -> type[SubstraitLazyFrame]:
-        return SubstraitLazyFrame
-
-    @property
     def selectors(self) -> SubstraitSelectorNamespace:
         return SubstraitSelectorNamespace.from_namespace(self)
 
-    def _function(self, name: str, *args: Any) -> sub.Expr:
-        return _call(name, *args)
+    def is_native(self, obj: Any, /) -> bool:
+        return isinstance(obj, sub.DataFrame)
 
-    def _lit(self, value: Any) -> sub.Expr:
-        return _Null() if value is None else sub.lit(value)
-
-    def _coalesce(self, *exprs: sub.Expr) -> sub.Expr:
-        return _align(exprs, sub.coalesce)
-
-    def _when(self, condition: Any, value: Any, otherwise: Any = None) -> sub.Expr:
-        return _align(
-            [value, _Null() if otherwise is None else otherwise],
-            lambda then, else_: sub.when(condition).then(then).otherwise(else_),
-        )
+    def from_native(self, data: Any, /) -> SubstraitLazyFrame:
+        if not self.is_native(data):
+            raise TypeError(f"Unsupported type: {type(data).__name__!r}")
+        return SubstraitLazyFrame(data, version=self._version)
 
     def lit(self, value: Any, dtype: Any) -> SubstraitExpr:
         def func(_df: Any) -> list[sub.Expr]:
             if dtype is None:
-                return [self._lit(value)]
+                return [_lit(value)]
             target = to_substrait_type(dtype)
             if value is None:
                 return [sub.lit(None, target)]
@@ -420,26 +666,78 @@ class SubstraitNamespace(
 
         return SubstraitExpr(
             func,
-            lambda df, _inputs: func(df),
+            func,
             evaluate_output_names=lambda _df: ["literal"],
             alias_output_names=None,
             version=self._version,
         )
 
-    len = not_implemented()
+    # -- horizontal -------------------------------------------------------
+    def _horizontal(self, func: Any, *exprs: SubstraitExpr) -> SubstraitExpr:
+        """Combine every output of ``exprs`` into one, named after the first."""
+
+        def evaluate(df: Any, run: Any) -> Any:
+            return [func([out for expr in exprs for out in run(expr, df)])]
+
+        return SubstraitExpr(
+            lambda df: evaluate(df, SubstraitExpr.__call__),
+            lambda df: evaluate(df, SubstraitExpr._over_partition),
+            evaluate_output_names=lambda df: exprs[0]._output_names(df)[:1],
+            alias_output_names=None,
+            version=self._version,
+        )
+
+    def all_horizontal(self, *exprs: Any, ignore_nulls: bool) -> Any:
+        def func(cols: Any) -> sub.Expr:
+            return reduce(
+                and_, [_coalesce(c, True) if ignore_nulls else c for c in cols]
+            )
+
+        return self._horizontal(func, *exprs)
+
+    def any_horizontal(self, *exprs: Any, ignore_nulls: bool) -> Any:
+        def func(cols: Any) -> sub.Expr:
+            return reduce(
+                or_, [_coalesce(c, False) if ignore_nulls else c for c in cols]
+            )
+
+        return self._horizontal(func, *exprs)
+
+    def coalesce(self, *exprs: Any) -> Any:
+        return self._horizontal(lambda cols: _coalesce(*cols), *exprs)
+
+    def max_horizontal(self, *exprs: Any) -> Any:
+        return self._horizontal(partial(_ignoring_nulls, "greatest"), *exprs)
+
+    def min_horizontal(self, *exprs: Any) -> Any:
+        return self._horizontal(partial(_ignoring_nulls, "least"), *exprs)
+
+    def sum_horizontal(self, *exprs: Any) -> Any:
+        return self._horizontal(
+            lambda cols: reduce(partial(_call, "add"), [_coalesce(c, 0) for c in cols]),
+            *exprs,
+        )
+
+    def when_then(self, predicate: Any, then: Any, otherwise: Any = None) -> Any:
+        others = [predicate] if otherwise is None else [predicate, otherwise]
+        return self._horizontal(
+            lambda cols: _when(cols[1], cols[0], *cols[2:]), then, *others
+        )
+
     concat = not_implemented()
     concat_str = not_implemented()
-    mean_horizontal = not_implemented()
     corr = not_implemented()
     cov = not_implemented()
-    struct = not_implemented()
+    len = not_implemented()
     list = not_implemented()
+    mean_horizontal = not_implemented()
     scan_csv = not_implemented()
     scan_parquet = not_implemented()
+    struct = not_implemented()
 
 
 class SubstraitLazyFrame(
-    SQLLazyFrame[SubstraitExpr, sub.DataFrame, "nw.LazyFrame[sub.DataFrame]"]
+    CompliantLazyFrame[SubstraitExpr, sub.DataFrame, "nw.LazyFrame[sub.DataFrame]"]
 ):
     _implementation = Implementation.UNKNOWN
 
@@ -447,10 +745,6 @@ class SubstraitLazyFrame(
         self._native_frame = df
         self._version = version
         self._cached_schema: dict[str, Any] | None = None
-
-    @staticmethod
-    def _is_native(obj: Any) -> bool:
-        return isinstance(obj, sub.DataFrame)
 
     @classmethod
     def from_native(cls, data: sub.DataFrame, /, *, context: Any) -> Any:
@@ -504,7 +798,7 @@ class SubstraitLazyFrame(
         pairs = [
             (name, native.alias(name))
             for expr in exprs
-            for name, native in zip(expr._evaluate_aliases(self), expr(self))
+            for name, native in zip(expr._output_names(self), expr(self))
         ]
         check_column_names_are_unique([name for name, _ in pairs])
         return dict(pairs)
@@ -520,8 +814,8 @@ class SubstraitLazyFrame(
         selection = [new.pop(name, sub.col(name)) for name in self.columns]
         return self._with_native(self.native.select(*selection, *new.values()))
 
-    def _filter(self, predicate: SubstraitExpr) -> Any:
-        return self._with_native(self.native.filter(predicate(self)[0]))
+    def filter(self, predicate: SubstraitExpr) -> Any:
+        return self._with_native(self.native.filter(_single(predicate(self))))
 
     def drop(self, columns: Any, *, strict: bool) -> Any:
         dropped = parse_columns_to_drop(self, columns, strict=strict)

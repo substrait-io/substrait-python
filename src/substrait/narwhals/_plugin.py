@@ -1,9 +1,9 @@
 """Narwhals plugin backend on top of :mod:`substrait.dataframe`.
 
 Experimental: this covers a small slice of the Narwhals protocol (``collect``,
-``schema``, ``select``, ``with_columns``, ``filter``, ``drop`` and elementwise
-expressions). Everything else raises ``NotImplementedError`` naming what is
-missing.
+``schema``, ``select``, ``with_columns``, ``filter``, ``drop``, ``sort``, ``join``,
+``group_by``, aggregations and elementwise expressions). Everything else raises
+``NotImplementedError`` naming what is missing.
 
 Substrait plans do not run by themselves, so ``collect`` hands the plan to the
 engine registered with :func:`substrait.narwhals.set_executor`.
@@ -32,6 +32,7 @@ from narwhals._utils import (
 from narwhals.compliant import (
     CompliantExpr,
     CompliantExprNameNamespace,
+    CompliantGroupBy,
     CompliantLazyFrame,
     CompliantNamespace,
     CompliantSelector,
@@ -278,9 +279,13 @@ class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
 
     @classmethod
     def from_column_indices(cls, *column_indices: int, context: Any) -> Any:
-        return cls.from_column_names(
-            lambda df: [df.columns[i] for i in column_indices], context=context
-        )
+        def names(df: Any) -> Any:
+            # Positions count every column of the frame, hidden or not.
+            columns = df._with_native(df.native).columns if df._hidden else df.columns
+            selected = [columns[i] for i in column_indices]
+            return [name for name in selected if name in df.columns]
+
+        return cls.from_column_names(names, context=context)
 
     def _over_partition(self, df: Any) -> Any:
         if self._window is None:
@@ -442,6 +447,105 @@ class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
             lambda expr: _when(_call("lt", expr, 0), float("nan"), _call("sqrt", expr))
         )
 
+    # -- aggregations -----------------------------------------------------
+    def _aggregation(self, func: Any) -> Any:
+        """Aggregate each output with ``func(expr, measure)``.
+
+        ``measure`` adds an aggregate call to the relation being built and returns
+        a reference to its result, so ``func`` can go on computing with it.
+        """
+        return self._replace(
+            lambda df: [func(expr, df._add_measure) for expr in self(df)], None
+        )
+
+    def all(self) -> Any:
+        return self._aggregation(
+            lambda expr, measure: _coalesce(measure(sub.f.bool_and(expr)), True)
+        )
+
+    def any(self) -> Any:
+        return self._aggregation(
+            lambda expr, measure: _coalesce(measure(sub.f.bool_or(expr)), False)
+        )
+
+    def any_value(self, *, ignore_nulls: bool) -> Any:
+        option = "TRUE" if ignore_nulls else "FALSE"
+        return self._aggregation(
+            lambda expr, measure: measure(sub.f.any_value(expr, ignore_nulls=option))
+        )
+
+    def count(self) -> Any:
+        return self._aggregation(lambda expr, measure: measure(sub.f.count(expr)))
+
+    def len(self) -> Any:
+        return self._aggregation(lambda _expr, measure: measure(sub.f.count()))
+
+    def max(self) -> Any:
+        return self._aggregation(lambda expr, measure: measure(sub.f.max(expr)))
+
+    def min(self) -> Any:
+        return self._aggregation(lambda expr, measure: measure(sub.f.min(expr)))
+
+    def mean(self) -> Any:
+        # The standard avg keeps its input type, so integers would be truncated.
+        return self._aggregation(
+            lambda expr, measure: measure(sub.f.avg(expr.cast(_t.fp64())))
+        )
+
+    def median(self) -> Any:
+        return self._aggregation(
+            lambda expr, measure: measure(
+                sub.f.median(sub.enum("EXACT"), expr.cast(_t.fp64()))
+            )
+        )
+
+    def null_count(self) -> Any:
+        return self._aggregation(
+            lambda expr, measure: _call(
+                "subtract", measure(sub.f.count()), measure(sub.f.count(expr))
+            )
+        )
+
+    def n_unique(self) -> Any:
+        # Narwhals counts null as a value; count(distinct) does not.
+        def func(expr: sub.Expr, measure: Any) -> sub.Expr:
+            distinct = measure(sub.f.count(expr).distinct())
+            has_null = _call("lt", measure(sub.f.count(expr)), measure(sub.f.count()))
+            return _call("add", distinct, _when(has_null, 1, 0))
+
+        return self._aggregation(func)
+
+    def sum(self) -> Any:
+        return self._aggregation(
+            lambda expr, measure: _coalesce(measure(sub.f.sum(expr)), 0)
+        )
+
+    def _spread(self, function: str, ddof: int) -> Any:
+        """``variance`` or ``std_dev``, rescaled for a ``ddof`` other than 0 and 1."""
+
+        def func(expr: sub.Expr, measure: Any) -> sub.Expr:
+            distribution = "POPULATION" if ddof == 0 else "SAMPLE"
+            result = measure(
+                getattr(sub.f, function)(sub.enum(distribution), expr.cast(_t.fp64()))
+            )
+            if ddof in (0, 1):
+                return result
+            count = measure(sub.f.count(expr))
+            factor = _true_divide(
+                _call("subtract", count, 1), _call("subtract", count, ddof)
+            )
+            if function == "std_dev":
+                factor = _call("sqrt", factor)
+            return _when(_call("gt", count, ddof), _call("multiply", result, factor))
+
+        return self._aggregation(func)
+
+    def std(self, *, ddof: int) -> Any:
+        return self._spread("std_dev", ddof)
+
+    def var(self, *, ddof: int) -> Any:
+        return self._spread("variance", ddof)
+
     @property
     def str(self) -> Any:
         return SubstraitStringNamespace(self)
@@ -456,12 +560,8 @@ class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
     __rfloordiv__ = not_implemented()
     __rmod__ = not_implemented()
     __rpow__ = not_implemented()
-    all = not_implemented()
-    any = not_implemented()
-    any_value = not_implemented()
     bin_intervals = not_implemented()
     cat = not_implemented()
-    count = not_implemented()
     cum_count = not_implemented()
     cum_max = not_implemented()
     cum_min = not_implemented()
@@ -482,17 +582,10 @@ class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
     is_unique = not_implemented()
     kurtosis = not_implemented()
     last = not_implemented()
-    len = not_implemented()
     list = not_implemented()
     map = not_implemented()
     map_batches = not_implemented()
-    max = not_implemented()
-    mean = not_implemented()
-    median = not_implemented()
-    min = not_implemented()
     mode = not_implemented()
-    n_unique = not_implemented()
-    null_count = not_implemented()
     quantile = not_implemented()
     rank = not_implemented()
     replace_strict = not_implemented()
@@ -502,13 +595,10 @@ class SubstraitExpr(CompliantExpr["SubstraitLazyFrame", sub.Expr]):
     rolling_var = not_implemented()
     shift = not_implemented()
     skew = not_implemented()
-    std = not_implemented()
     struct = not_implemented()
-    sum = not_implemented()
     unique = _length_changing(
         "lf.select(nw.col('a').unique())", "lf.select('a').unique()"
     )
-    var = not_implemented()
 
 
 def _single(exprs: Any) -> sub.Expr:
@@ -672,6 +762,14 @@ class SubstraitNamespace(CompliantNamespace["SubstraitLazyFrame", SubstraitExpr]
             version=self._version,
         )
 
+    def len(self) -> SubstraitExpr:
+        return SubstraitExpr(
+            lambda df: [df._add_measure(sub.f.count())],
+            evaluate_output_names=lambda _df: ["len"],
+            alias_output_names=None,
+            version=self._version,
+        )
+
     # -- horizontal -------------------------------------------------------
     def _horizontal(self, func: Any, *exprs: SubstraitExpr) -> SubstraitExpr:
         """Combine every output of ``exprs`` into one, named after the first."""
@@ -728,12 +826,35 @@ class SubstraitNamespace(CompliantNamespace["SubstraitLazyFrame", SubstraitExpr]
     concat_str = not_implemented()
     corr = not_implemented()
     cov = not_implemented()
-    len = not_implemented()
     list = not_implemented()
     mean_horizontal = not_implemented()
     scan_csv = not_implemented()
     scan_parquet = not_implemented()
     struct = not_implemented()
+
+
+class SubstraitGroupBy(CompliantGroupBy["SubstraitLazyFrame", SubstraitExpr]):
+    def __init__(self, df: Any, keys: Any, /, *, drop_null_keys: bool) -> None:
+        ns = df.__narwhals_namespace__()
+        self._keys = df._evaluate(
+            *(ns.col(key) if isinstance(key, str) else key for key in keys)
+        )
+        if drop_null_keys:
+            not_null = reduce(and_, (key.is_not_null() for key in self._keys.values()))
+            df = df._with_native(df.native.filter(not_null))
+        self._compliant_frame = df
+
+    def agg(self, *exprs: SubstraitExpr) -> Any:
+        return self._compliant_frame._aggregate(self._keys, exprs)
+
+
+_JOINS = {
+    "inner": "inner",
+    "left": "left",
+    "full": "outer",
+    "semi": "left_semi",
+    "anti": "left_anti",
+}
 
 
 class SubstraitLazyFrame(
@@ -745,6 +866,10 @@ class SubstraitLazyFrame(
         self._native_frame = df
         self._version = version
         self._cached_schema: dict[str, Any] | None = None
+        # Aggregate calls collected while evaluating expressions for an aggregation.
+        self._measures: list[sub.Expr] | None = None
+        # Group keys, which expressions like `nw.all()` leave out.
+        self._hidden: frozenset[str] = frozenset()
 
     @classmethod
     def from_native(cls, data: sub.DataFrame, /, *, context: Any) -> Any:
@@ -795,11 +920,16 @@ class SubstraitLazyFrame(
         return list(self.schema)
 
     def _evaluate(self, *exprs: SubstraitExpr) -> dict[str, sub.Expr]:
-        pairs = [
-            (name, native.alias(name))
-            for expr in exprs
-            for name, native in zip(expr._output_names(self), expr(self))
-        ]
+        """The outputs of ``exprs`` by name."""
+        pairs = []
+        for expr in exprs:
+            df = self
+            if self._hidden and expr._metadata.expansion_kind.is_multi_unnamed():
+                df = self._without_hidden()
+            pairs += [
+                (name, native.alias(name))
+                for name, native in zip(expr._output_names(df), expr(df))
+            ]
         check_column_names_are_unique([name for name, _ in pairs])
         return dict(pairs)
 
@@ -816,6 +946,104 @@ class SubstraitLazyFrame(
 
     def filter(self, predicate: SubstraitExpr) -> Any:
         return self._with_native(self.native.filter(_single(predicate(self))))
+
+    def _without_hidden(self) -> Any:
+        """This frame as seen by expressions that must not expand to hidden columns."""
+        df = self._with_native(self.native)
+        df._measures = self._measures
+        df._hidden = self._hidden
+        df._cached_schema = {
+            name: dtype
+            for name, dtype in self.schema.items()
+            if name not in self._hidden
+        }
+        return df
+
+    def _add_measure(self, measure: sub.Expr) -> sub.Expr:
+        if self._measures is None:
+            raise NotImplementedError(
+                "aggregations are only implemented in `select` and `group_by`"
+            )
+        self._measures.append(measure)
+        return sub.col(f"measure_{len(self._measures) - 1}")
+
+    def _aggregate(self, keys: dict[str, sub.Expr], exprs: Any) -> Any:
+        """Group by ``keys`` and evaluate ``exprs`` over each group.
+
+        An aggregate relation only holds plain aggregate calls. What an expression
+        computes from their results, like the ``+ 1`` of ``sum(a) + 1``, goes into
+        a projection on top.
+        """
+        context = self._with_native(self.native)
+        context._measures = []
+        context._hidden = frozenset(keys)
+        outputs = context._evaluate(*exprs)
+        check_column_names_are_unique([*keys, *outputs])
+        # Without keys, some measure is needed to get the single row expected.
+        measures = context._measures or ([] if keys else [sub.f.count()])
+        aggregated = self.native.group_by(
+            *(key.alias(f"key_{i}") for i, key in enumerate(keys.values()))
+        ).agg(*(m.alias(f"measure_{i}") for i, m in enumerate(measures)))
+        return self._with_native(
+            aggregated.select(
+                *(sub.col(f"key_{i}").alias(name) for i, name in enumerate(keys)),
+                *outputs.values(),
+            )
+        )
+
+    def aggregate(self, *exprs: SubstraitExpr) -> Any:
+        return self._aggregate({}, exprs)
+
+    def group_by(self, keys: Any, *, drop_null_keys: bool) -> SubstraitGroupBy:
+        return SubstraitGroupBy(self, keys, drop_null_keys=drop_null_keys)
+
+    def sort(self, *by: str, descending: Any, nulls_last: bool) -> Any:
+        if not isinstance(descending, bool):
+            descending = list(descending)
+        return self._with_native(
+            self.native.sort(*by, descending=descending, nulls_last=nulls_last)
+        )
+
+    def join(
+        self, other: Any, *, how: str, left_on: Any, right_on: Any, suffix: str
+    ) -> Any:
+        # Join conditions refer to columns by name across both inputs, so give the
+        # right ones names that cannot clash.
+        prefix = "right_"
+        while any(name.startswith(prefix) for name in self.columns):
+            prefix = f"_{prefix}"
+        renamed = {name: f"{prefix}{i}" for i, name in enumerate(other.columns)}
+        right = other.native.select(
+            *(sub.col(name).alias(new) for name, new in renamed.items())
+        )
+        if how == "cross":
+            joined = self.native.cross_join(right)
+        else:
+            condition = reduce(
+                and_,
+                (
+                    _call("equal", sub.col(left), sub.col(renamed[right_name]))
+                    for left, right_name in zip(left_on, right_on, strict=True)
+                ),
+            )
+            joined = self.native.join(right, condition, how=_JOINS[how])
+        if how in ("semi", "anti"):
+            return self._with_native(joined)
+
+        # The right keys repeat the left ones, except in a full join.
+        dropped = () if how in ("full", "cross") else right_on
+        right_names = {
+            new: f"{name}{suffix}" if name in self.columns else name
+            for name, new in renamed.items()
+            if name not in dropped
+        }
+        check_column_names_are_unique([*self.columns, *right_names.values()])
+        return self._with_native(
+            joined.select(
+                *self.columns,
+                *(sub.col(new).alias(name) for new, name in right_names.items()),
+            )
+        )
 
     def drop(self, columns: Any, *, strict: bool) -> Any:
         dropped = parse_columns_to_drop(self, columns, strict=strict)
@@ -837,16 +1065,12 @@ class SubstraitLazyFrame(
             self._version
         )
 
-    aggregate = not_implemented()
     drop_nulls = not_implemented()
     explode = not_implemented()
-    group_by = not_implemented()
     head = not_implemented()
-    join = not_implemented()
     join_asof = not_implemented()
     rename = not_implemented()
     sink_parquet = not_implemented()
-    sort = not_implemented()
     top_k = not_implemented()
     unique = not_implemented()
     unpivot = not_implemented()

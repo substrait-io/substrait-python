@@ -698,15 +698,12 @@ def infer_expression_type(
     elif rex_type == "window_function":
         return expression.window_function.output_type
     elif rex_type == "if_then":
-        return infer_expression_type(
-            expression.if_then.ifs[0].then,
-            parent_schema,
-            registry=registry,
-            subtrees=subtrees,
+        return _infer_conditional_type(
+            expression.if_then, parent_schema, registry=registry, subtrees=subtrees
         )
     elif rex_type == "switch_expression":
-        return infer_expression_type(
-            expression.switch_expression.ifs[0].then,
+        return _infer_conditional_type(
+            expression.switch_expression,
             parent_schema,
             registry=registry,
             subtrees=subtrees,
@@ -983,6 +980,42 @@ def _with_field_nullability(t: stt.Type, nullability) -> stt.Type:
     if kind and kind != "unbound":
         getattr(out, kind).nullability = nullability
     return out
+
+
+def _combine_alternative_types(types: list) -> stt.Type:
+    """The type of a value that comes from one of several alternatives, such as
+    the branches of a conditional: nullable if any alternative is nullable."""
+    bound = [t for t in types if t.WhichOneof("kind") != "unbound"]
+    unbound = [t for t in types if t.WhichOneof("kind") == "unbound"]
+    if any(_field_nullability(t) == stt.Type.NULLABILITY_NULLABLE for t in bound):
+        # Nullable whatever an unbound placeholder later binds to.
+        return _with_field_nullability(bound[0], stt.Type.NULLABILITY_NULLABLE)
+    # Otherwise the nullability depends on the placeholder, if there is one.
+    return unbound[0] if unbound else bound[0]
+
+
+def _infer_conditional_type(
+    conditional, parent_schema, *, registry, subtrees
+) -> stt.Type:
+    """The type of an ``IfThen`` or ``SwitchExpression``, from all its branches.
+
+    Without an ``else`` no branch may apply, so the result is nullable.
+    """
+    branches = [clause.then for clause in conditional.ifs]
+    has_else = conditional.HasField("else")
+    if has_else:
+        branches.append(getattr(conditional, "else"))
+    combined = _combine_alternative_types(
+        [
+            infer_expression_type(
+                branch, parent_schema, registry=registry, subtrees=subtrees
+            )
+            for branch in branches
+        ]
+    )
+    if has_else:
+        return combined
+    return _with_field_nullability(combined, stt.Type.NULLABILITY_NULLABLE)
 
 
 def _combine_set_nullability(op_name: str, nullabilities: list):
@@ -1264,30 +1297,12 @@ def infer_rel_schema(rel: stalg.Rel, *, registry=None, subtrees=()) -> stt.Type.
                     )
                     for duplicate in duplicates
                 ]
-                bound = [
-                    t for t in duplicate_types if t.WhichOneof("kind") != "unbound"
-                ]
-                unbound = [
-                    t for t in duplicate_types if t.WhichOneof("kind") == "unbound"
-                ]
-                if len({t.WhichOneof("kind") for t in bound}) > 1:
+                kinds = {t.WhichOneof("kind") for t in duplicate_types}
+                if len(kinds - {"unbound"}) > 1:
                     raise ValueError(
                         "expand switching field duplicates must share one type class"
                     )
-                if any(
-                    _field_nullability(t) == stt.Type.NULLABILITY_NULLABLE
-                    for t in bound
-                ):
-                    # Nullable whatever an unbound placeholder later binds to.
-                    output_type = _with_field_nullability(
-                        bound[0], stt.Type.NULLABILITY_NULLABLE
-                    )
-                elif unbound:
-                    # Otherwise the nullability depends on the placeholder.
-                    output_type = unbound[0]
-                else:
-                    output_type = bound[0]
-                field_types.append(output_type)
+                field_types.append(_combine_alternative_types(duplicate_types))
         # Expand appends an i32 column with the index of the duplicate the row
         # is derived from.
         field_types.append(

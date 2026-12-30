@@ -919,6 +919,76 @@ def test_lambda_parameter_scope_does_not_leak(fail):
         infer_expression_type(_lambda_ref(), supplied)
 
 
+def _if_then(thens, else_):
+    condition = stalg.Expression(literal=stalg.Expression.Literal(boolean=True))
+    return stalg.Expression(
+        if_then=stalg.Expression.IfThen(
+            ifs=[
+                stalg.Expression.IfThen.IfClause(**{"if": condition, "then": then})
+                for then in thens
+            ],
+            **{"else": else_},
+        )
+    )
+
+
+def _switch(thens, else_):
+    return stalg.Expression(
+        switch_expression=stalg.Expression.SwitchExpression(
+            match=_field_reference(0),
+            ifs=[
+                stalg.Expression.SwitchExpression.IfValue(
+                    **{"if": stalg.Expression.Literal(i64=i), "then": then}
+                )
+                for i, then in enumerate(thens)
+            ],
+            **{"else": else_},
+        )
+    )
+
+
+@pytest.mark.parametrize("build", [_if_then, _switch])
+@pytest.mark.parametrize(
+    "thens, else_, expected",
+    [
+        ([0], 0, _REQ),
+        ([0], 1, _NULL),
+        ([1], 0, _NULL),
+        ([0, 1], 0, _NULL),
+        ([0, 0], 0, _REQ),
+        # Without an else, no branch may apply.
+        ([0], None, _NULL),
+    ],
+)
+def test_conditional_is_nullable_if_any_branch_is(build, thens, else_, expected):
+    row = stt.Type.Struct(
+        types=[
+            stt.Type(i64=stt.Type.I64(nullability=_REQ)),
+            stt.Type(i64=stt.Type.I64(nullability=_NULL)),
+        ],
+        nullability=_REQ,
+    )
+    expr = build(
+        [_field_reference(i) for i in thens],
+        None if else_ is None else _field_reference(else_),
+    )
+    assert infer_expression_type(expr, row) == stt.Type(
+        i64=stt.Type.I64(nullability=expected)
+    )
+
+
+@pytest.mark.parametrize("build", [_if_then, _switch])
+@pytest.mark.parametrize("nullability", [_REQ, _NULL])
+def test_conditional_with_an_unbound_branch(build, nullability):
+    integer = stt.Type(i64=stt.Type.I64(nullability=nullability))
+    unbound = stt.Type(unbound=stt.Type.Unbound())
+    row = stt.Type.Struct(types=[integer, unbound], nullability=_REQ)
+    expr = build([_field_reference(0)], _field_reference(1))
+    # Nullable is certain either way; otherwise it depends on the placeholder.
+    expected = integer if nullability == _NULL else unbound
+    assert infer_expression_type(expr, row) == expected
+
+
 def _expand_switching(types, duplicates):
     inp = stalg.Rel(
         read=stalg.ReadRel(

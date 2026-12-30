@@ -764,7 +764,7 @@ def aggregate_function(
                             for s, direction in bound_sorts
                         ],
                     ),
-                    output_names=_alias_or_inferred(alias, "IfThen", arg_names),
+                    output_names=_alias_or_inferred(alias, function, arg_names),
                 )
             ],
             base_schema=base_schema,

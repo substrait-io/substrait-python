@@ -21,9 +21,9 @@ Verb naming follows Polars: ``select`` replaces the projection, ``with_columns``
 appends.
 
 Relationship to :mod:`substrait.narwhals`: that module is the **Narwhals
-integration layer** -- a compliant wrapper that lets ``narwhals`` drive plan
-construction (``nw.from_native(...)``). It adapts Narwhals calls down onto this
-native frame; the two layers compose rather than compete.
+integration layer** -- a Narwhals plugin that lets ``nw.from_native(...)`` accept
+this frame. It adapts Narwhals calls down onto this native frame; the two layers
+compose rather than compete.
 """
 
 from __future__ import annotations
@@ -198,9 +198,9 @@ class LateralLeft:
 class DataFrame:
     """The Substrait-native fluent DataFrame.
 
-    Build plans directly (``df.filter(...).select(...).to_plan()``). For the
-    Narwhals-driven equivalent, see :class:`substrait.narwhals.DataFrame`, which
-    wraps this frame to satisfy the Narwhals backend protocol.
+    Build plans directly (``df.filter(...).select(...).to_plan()``), or
+    pass the frame to ``narwhals.from_native`` to drive it through Narwhals (see
+    :mod:`substrait.narwhals`).
     """
 
     def __init__(self, plan, registry: ExtensionRegistry | None = None):
@@ -809,7 +809,7 @@ class DataFrame:
         """Materialize to a ``substrait.proto.Plan``."""
         return self._finalize(self._registry)
 
-    # Kept for parity with the substrait.narwhals (Narwhals) wrapper's API.
+    # Like `to_plan`, but lets the caller supply the registry.
     def to_substrait(self, registry: ExtensionRegistry | None = None) -> stplan.Plan:
         return self._finalize(registry or self._registry)
 

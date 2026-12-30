@@ -27,3 +27,17 @@ jobs:
       - name: Run tests
         run: |
           uv run --frozen pytest
+
+  narwhals:
+    name: Narwhals test suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+      - name: Install uv with python
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+      - name: Run Narwhals' tests against the Substrait plugin
+        run: |
+          uv run --frozen --group narwhals tests/narwhals/run_upstream_suite.py

@@ -19,6 +19,9 @@ write_to = "src/substrait/_version.py"
 extensions = ["substrait-antlr==0.106.0", "pyyaml"]
 sql = ["sqloxide", "deepdiff"]
 
+[project.entry-points."narwhals.plugins"]
+substrait = "substrait.narwhals"
+
 [dependency-groups]
 dev = ["pytest >= 7.0.0", "substrait-antlr==0.106.0", "pyyaml", "sqloxide", "deepdiff", "duckdb>=1.5,<1.6", "datafusion"]
 

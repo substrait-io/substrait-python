@@ -17,6 +17,8 @@ class Expression:
 
     def abs(self):
         self.expr = scalar_function(
-            "functions_arithmetic.yaml", "abs", expressions=[self.expr]
+            "extension:io.substrait:functions_arithmetic",
+            "abs",
+            expressions=[self.expr],
         )
         return self

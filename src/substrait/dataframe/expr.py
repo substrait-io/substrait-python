@@ -17,10 +17,12 @@ reimplements resolution or type inference -- it is a thin, additive facade.
 
 from __future__ import annotations
 
+import math
 import uuid as _uuid
 from datetime import date as _date
 from datetime import datetime as _datetime
 from datetime import time as _time
+from datetime import timezone as _timezone
 from decimal import Decimal as _Decimal
 from typing import Any
 
@@ -33,6 +35,7 @@ from substrait.builders.extended_expression import (
     EnumArg,
     UnboundExtendedExpression,
     _function_signature,
+    _make_literal,
     cast,
     column,
     if_then,
@@ -237,6 +240,59 @@ def _match_numeric_type(
         return _decimal_type(value if isinstance(value, _Decimal) else _Decimal(value))
     builder = _NUMERIC_BUILDERS.get(kind)
     return builder() if builder else _t.i64()
+
+
+def _map_key_literal(value: Any, key_type: stp.Type) -> stalg.Expression.Literal:
+    """Match bare scalars to the map key as for an equality comparison."""
+    kind = key_type.WhichOneof("kind")
+    if isinstance(value, bytearray):
+        value = bytes(value)
+    if not isinstance(value, bool) and (
+        isinstance(value, (int, float))
+        or (kind == "decimal" and isinstance(value, _Decimal))
+    ):
+        inferred = _match_numeric_type(key_type, value, decimal_literal="peer")
+    else:
+        inferred = infer_literal_type(value)
+
+    # Leave unrelated types alone so normal reference validation rejects them.
+    source = inferred.WhichOneof("kind")
+    if source != kind and (source, kind) not in (
+        ("string", "varchar"),
+        ("string", "fixed_char"),
+        ("binary", "fixed_binary"),
+    ):
+        return _make_literal(value, inferred)
+
+    detail = getattr(key_type, kind)
+    # Protobuf stores i8 and i16 in wider fields. A lookup must not silently
+    # substitute another key when narrowing to the declared type.
+    if kind in ("i8", "i16"):
+        limit = 128 if kind == "i8" else 32768
+        if not -limit <= value < limit:
+            raise ValueError(f"{value!r} does not fit {kind}")
+    if kind == "varchar" and len(value) > detail.length:
+        raise ValueError(f"{value!r} does not fit varchar({detail.length})")
+    if kind in ("fixed_char", "fixed_binary") and len(value) != detail.length:
+        raise ValueError(f"{value!r} does not fit {kind}({detail.length})")
+    if kind == "precision_timestamp_tz":
+        value = value.astimezone(_timezone.utc)
+    if (
+        isinstance(value, (_time, _datetime))
+        and detail.precision < 6
+        and value.microsecond % 10 ** (6 - detail.precision)
+    ):
+        raise ValueError(f"{value!r} does not fit {kind}({detail.precision})")
+
+    result = _make_literal(value, key_type)
+    if (
+        kind in ("fp32", "fp64")
+        and math.isfinite(value)
+        and getattr(result, kind) != value
+    ):
+        raise ValueError(f"{value!r} does not fit {kind} exactly")
+    result.type_variation_reference = detail.type_variation_reference
+    return result
 
 
 def _resolve_over_urns(
@@ -583,7 +639,7 @@ class Expr:
                 if holder.HasField("child"):
                     segment = holder.child
                 else:
-                    holder.child.CopyFrom(make_segment(base_schema, registry))
+                    holder.child.CopyFrom(make_segment(bound, registry))
                     break
             return bound
 
@@ -616,15 +672,22 @@ class Expr:
         return self.list_element(offset)
 
     def map_key(self, key: Any) -> Expr:
-        """Access a map value by key."""
+        """Look up a Python scalar using the map's key type.
 
-        def make(base_schema, registry):
-            key_lit = (
-                Expr._coerce(key)
-                ._unbound(base_schema, registry)
-                .referred_expr[0]
-                .expression.literal
-            )
+        Use an explicit ``lit(value, type)`` to request a lossy conversion.
+        Literal expressions keep their own type.
+        """
+
+        def make(bound, registry):
+            if isinstance(key, Expr):
+                resolved = key._unbound(bound.base_schema, registry)
+                expr = resolved.referred_expr[0].expression
+                if not expr.HasField("literal"):
+                    raise TypeError("map_key requires a literal key")
+                key_lit = expr.literal
+            else:
+                schema = infer_extended_expression_schema(bound, registry=registry)
+                key_lit = _map_key_literal(key, schema.types[0].map.key)
             return stalg.Expression.ReferenceSegment(
                 map_key=stalg.Expression.ReferenceSegment.MapKey(map_key=key_lit)
             )

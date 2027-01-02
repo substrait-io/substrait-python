@@ -4,8 +4,13 @@ The central contract: an operator expression must produce the *same* proto as
 the equivalent hand-written scalar_function builder call.
 """
 
+import datetime as dt
+from decimal import Decimal
+
 import pytest
 
+import substrait.dataframe as sub
+from substrait.builders import type as t
 from substrait.builders.extended_expression import (
     column,
     if_then,
@@ -27,6 +32,7 @@ from substrait.dataframe.expr import (
     when,
 )
 from substrait.extension_registry import ExtensionRegistry
+from substrait.type_inference import infer_plan_schema
 
 registry = ExtensionRegistry(load_default_extensions=True)
 
@@ -358,6 +364,78 @@ def test_list_element_via_getitem():
 def test_map_key_access():
     ref = _direct_ref(col("a").map_key("k"))
     assert ref.struct_field.child.map_key.map_key.string == "k"
+
+
+def _lookup(key_type, key):
+    df = sub.read_named_table("t", {"m": t.map(key_type, string())})
+    return df.select(col("m").map_key(key).alias("v")).to_plan()
+
+
+@pytest.mark.parametrize(
+    "key_type, key",
+    [
+        (t.i32(nullable=False), 7),
+        (t.i64(), 7),
+        (t.fp32(), 1.5),
+        (t.var_char(8), "abc"),
+        (t.fixed_char(3), "abc"),
+        (t.fixed_binary(2), b"ab"),
+        (t.decimal(2, 10), Decimal("5.100")),
+        (t.precision_timestamp(3), dt.datetime(2020, 1, 1)),
+        (t.boolean(), True),
+    ],
+)
+def test_map_key_uses_declared_type(key_type, key):
+    plan = _lookup(key_type, key)
+    ref = (
+        plan.relations[-1].root.input.project.expressions[0].selection.direct_reference
+    )
+    expected = literal(key, key_type)(schema, registry).referred_expr[0].expression
+    assert ref.struct_field.child.map_key.map_key == expected.literal
+    assert infer_plan_schema(plan).struct.types[0] == string()
+
+
+def test_map_key_binds_to_each_parent():
+    lookup = col("m")[0].map_key(7).map_key("k")
+    varied = t.i8()
+    varied.i8.type_variation_reference = 1
+    for key_type in (varied, t.i16()):
+        maps = t.list(t.map(key_type, t.map(t.var_char(4), string())))
+        df = sub.read_named_table("t", {"m": maps})
+        plan = df.filter(lookup == "x").select(lookup.alias("v")).to_plan()
+        assert infer_plan_schema(plan).struct.types[0] == string()
+
+
+@pytest.mark.parametrize("key", [lit(7, i64()), True, 1.5, "7"])
+def test_map_key_preserves_incompatible_types(key):
+    plan = _lookup(t.i32(), key)
+    with pytest.raises(ValueError, match="Map key literal type"):
+        infer_plan_schema(plan)
+
+
+def test_map_key_requires_a_literal():
+    with pytest.raises(TypeError, match="literal key"):
+        _lookup(t.i32(), col("m"))
+    with pytest.raises(TypeError, match="Cannot infer"):
+        _lookup(t.i32(), object())
+
+
+@pytest.mark.parametrize(
+    "key_type, key",
+    [
+        (t.i8(), 128),
+        (t.i16(), -32769),
+        (t.fp32(), 2**24 + 1),
+        (t.fp32(), 1e40),
+        (t.fp32(), 0.1),
+        (t.decimal(2, 10), Decimal("5.005")),
+        (t.var_char(2), "abc"),
+        (t.precision_time(3), dt.time(microsecond=999)),
+    ],
+)
+def test_map_key_rejects_lossy_conversion(key_type, key):
+    with pytest.raises(ValueError):
+        _lookup(key_type, key)
 
 
 def test_chained_nested_access():
